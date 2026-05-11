@@ -1,0 +1,173 @@
+org: lkorz
+service: social-auth
+
+provider:
+  name: aws
+  runtime: nodejs20.x
+  region: sa-east-1
+  architecture: arm64
+  environment:
+    COGNITO_CLIENT_ID: !Ref UserPoolClient
+    COGNITO_USER_POOL_ID: !Ref UserPool
+    COGNITO_CLIENT_SECRET: !GetAtt UserPoolClient.ClientSecret
+    COGNITO_POOL_DOMAIN: !Join ['', ['https://', !Ref UserPoolDomain, '.auth.${self:provider.region}.amazoncognito.com']]
+  httpApi:
+    cors:
+      allowedOrigins:
+        - http://localhost:5173
+      allowedHeaders: '*'
+      allowedMethods: '*'
+    authorizers:
+      CognitoAuthorizer:
+        type: jwt
+        identitySource: $request.header.Authorization
+        issuerUrl: !GetAtt UserPool.ProviderURL
+        audience:
+          - !Ref UserPoolClient
+  iam:
+    role:
+      statements:
+        - Effect: Allow
+          Action:
+            - cognito-idp:ListUsers
+            - cognito-idp:AdminCreateUser
+            - cognito-idp:AdminLinkProviderForUser
+            - cognito-idp:AdminSetUserPassword
+          Resource: !GetAtt UserPool.Arn
+  
+package: 
+  individually: true
+
+build:
+  esbuild:
+    bundle: true
+    minify: true
+    sourcemap: false
+
+custom:
+  UserPoolName: ${self:service}-UserPool
+
+functions:
+  signUp:
+    handler: src/functions/signUp.handler
+    events:
+      - httpApi:
+          method: POST
+          path: /auth/sign-up
+  preSignUpTrigger:
+    handler: src/functions/preSignUpTrigger.handler
+    events:
+      - cognitoUserPool:
+          pool: ${self:custom.UserPoolName}
+          trigger: PreSignUp
+          existing: true
+  signIn:
+    handler: src/functions/signIn.handler
+    events:
+      - httpApi:
+          method: POST
+          path: /auth/sign-in
+  refreshToken:
+    handler: src/functions/refreshToken.handler
+    events:
+      - httpApi:
+          method: POST
+          path: /auth/refresh-token
+  exchangeCode:
+    handler: src/functions/exchangeCode.handler
+    events:
+      - httpApi:
+          method: POST
+          path: /auth/exchange
+  changePassword:
+    handler: src/functions/changePassword.handler
+    events:
+      - httpApi:
+          method: POST
+          path: /auth/change-password
+  protected:
+    handler: src/functions/protected.handler
+    events:
+      - httpApi:
+          method: GET
+          path: /protected
+          authorizer: 
+            name: CognitoAuthorizer
+
+resources:
+  Resources:
+    UserPool:
+      Type: AWS::Cognito::UserPool
+      Properties:
+        UserPoolName: ${self:custom.UserPoolName}
+        MfaConfiguration: OFF
+        AdminCreateUserConfig:
+          AllowAdminCreateUserOnly: false
+        UsernameAttributes:
+          - email
+        AccountRecoverySetting:
+          RecoveryMechanisms:
+            - Name: verified_email
+              Priority: 1
+        Policies:
+          PasswordPolicy:
+            MinimumLength: 8
+            RequireLowercase: false
+            RequireNumbers: false
+            RequireSymbols: false
+            RequireUppercase: false
+        Schema:
+          - AttributeDataType: String
+            Name: given_name
+            Required: true
+            Mutable: true
+          - AttributeDataType: String
+            Name: family_name
+            Required: false
+            Mutable: true
+    UserPoolClient:
+      Type: AWS::Cognito::UserPoolClient
+      Properties:
+        ClientName: ${self:service}-UserPoolClient
+        UserPoolId: !Ref UserPool
+        ExplicitAuthFlows:
+          - ALLOW_USER_PASSWORD_AUTH
+          - ALLOW_REFRESH_TOKEN_AUTH
+        TokenValidityUnits:
+          AccessToken: hours
+          RefreshToken: hours
+        AccessTokenValidity: 3
+        RefreshTokenValidity: 1440 # 60 days
+        AllowedOAuthFlowsUserPoolClient: true
+        AllowedOAuthFlows:
+          - code
+        AllowedOAuthScopes:
+          - email
+          - profile
+          - openid
+        CallbackURLs:
+          - http://localhost:5173/auth/callback
+        SupportedIdentityProviders:
+          - Google
+          - COGNITO
+        GenerateSecret: true
+    UserPoolDomain:
+      Type: AWS::Cognito::UserPoolDomain
+      Properties: 
+        UserPoolId: !Ref UserPool
+        Domain: jstack
+    GoogleIdentityProvider:
+      Type: AWS::Cognito::UserPoolIdentityProvider
+      Properties:
+        AttributeMapping:
+          email: email
+          given_name: given_name
+          family_name: family_name
+          email_verified: email_verified
+        ProviderDetails:
+          authorize_scopes: email profile openid
+          client_id: ${env:GOOGLE_CLIENT_ID}
+          client_secret: ${env:GOOGLE_CLIENT_SECRET}
+        ProviderName: Google
+        ProviderType: Google
+        UserPoolId: !Ref UserPool
